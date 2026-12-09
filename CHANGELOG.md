@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 ---
 
+## 2.1.1 — 2026-12-09
+
+### Highlights
+
+- Copilot Enterprise seats now work under `MCP_OPENCODE_SANDBOX=srt`: sandboxed instances can reach `api.enterprise.githubcopilot.com`, so their models no longer fail with a proxy 403. ([54fdc4d](https://github.com/kud/mcp-opencode/commit/54fdc4d1a3ac3d0ab829e7c5885e234c2ddca7e2))
+
+---
+
 ## 2.1.0 — 2026-10-28
 
 ### Highlights
