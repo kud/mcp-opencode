@@ -77,7 +77,8 @@ export const missingSrtError = () =>
 // binary: opencode.ai serves the Zen API behind the free "opencode/*"
 // models, models.opencode.ai (via the wildcard) is the model registry,
 // models.dev is kept for older registry lookups, api.githubcopilot.com
-// serves the default github-copilot/* models and openrouter.ai the
+// serves the default github-copilot/* models, api.enterprise.githubcopilot.com
+// the same models for Copilot Enterprise seats, and openrouter.ai the
 // openrouter/* models. github.com, api.github.com and registry.npmjs.org
 // are assumed useful (public clones, npm installs); localhost/loopback plus allowLocalBinding
 // let the instance serve on 127.0.0.1. Everything else stays denied:
@@ -87,6 +88,7 @@ export const SRT_NETWORK_ALLOWED_DOMAINS = [
   "*.opencode.ai",
   "models.dev",
   "api.githubcopilot.com",
+  "api.enterprise.githubcopilot.com",
   "openrouter.ai",
   "github.com",
   "*.github.com",
