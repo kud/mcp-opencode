@@ -276,6 +276,18 @@ describe("buildSrtSettings", () => {
     expect(settings.network.deniedDomains).toEqual([])
   })
 
+  it("allows the Copilot Enterprise API host and nothing broader", () => {
+    const settings = buildSrtSettings({ directory: "/repo" })
+    expect(settings.network.allowedDomains).toContain(
+      "api.enterprise.githubcopilot.com",
+    )
+    expect(settings.network.allowedDomains).not.toContain("*.githubcopilot.com")
+    expect(settings.network.allowedDomains).not.toContain(
+      "api.business.githubcopilot.com",
+    )
+    expect(settings.network.allowedDomains).not.toContain("example.com")
+  })
+
   it("denies reads of credential paths but keeps opencode config readable", () => {
     const settings = buildSrtSettings({ directory: "/repo" })
     expect(settings.filesystem.denyRead.slice(0, SRT_DENY_READ.length)).toEqual(
