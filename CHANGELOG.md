@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 ---
 
+## 2.2.0 — 2026-12-10
+
+### Highlights
+
+- One instance can now be given an opt-in push and PR seat, enabled with `MCP_OPENCODE_GITHUB_PROVIDER` and `MCP_OPENCODE_GITHUB_ALLOW`, so it can run allowed `git push` and `gh pr` commands. Other instances keep stripped credentials, force-pushes stay denied, and the seat refuses to start without a `gh` token. ([7c44537](https://github.com/kud/mcp-opencode/commit/7c4453763723af3eaac09211376245c82701b72c))
+
+---
+
 ## 2.1.1 — 2026-12-09
 
 ### Highlights
