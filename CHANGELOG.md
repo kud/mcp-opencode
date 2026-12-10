@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 ---
 
+## 2.2.1 — 2026-12-10
+
+### Fixes
+
+- Shell commands that use zsh here-docs now work inside sandboxed instances (`MCP_OPENCODE_SANDBOX=srt`), which get a private writable temp folder that is removed when the instance stops. ([a535041](https://github.com/kud/mcp-opencode/commit/a53504128f3f6957f694c4bf3234b3b706beaf8d))
+
+---
+
 ## 2.2.0 — 2026-12-10
 
 ### Highlights
