@@ -11,7 +11,7 @@ import {
   type SessionStructuredError,
 } from "@opencode/client"
 import { Service, type Endpoint } from "@opencode/client/service"
-import { execSync, spawn } from "child_process"
+import { execFileSync, execSync, spawn } from "child_process"
 import { randomBytes } from "crypto"
 import {
   closeSync,
@@ -581,36 +581,134 @@ export const HEADLESS_PERMISSION_RULESET: PermissionRule[] = [
   ...SHELL_DENY_PATTERNS.map((pattern) => rule("shell", "deny", pattern)),
 ]
 
-const rulesetFor = (sandboxed: boolean) =>
-  sandboxed
-    ? [...HEADLESS_PERMISSION_RULESET, ...sandboxShellDenyRules()]
-    : HEADLESS_PERMISSION_RULESET
+// ─── GitHub seat ───
+
+// One opt-in seat may push and open pull requests through the launcher's own
+// guarded commands (MCP_OPENCODE_GITHUB_ALLOW), with gh's token. Every other
+// instance keeps the defaults: no credentials, no push, no gh.
+const GITHUB_PROVIDER = process.env.MCP_OPENCODE_GITHUB_PROVIDER?.trim() || ""
+const GITHUB_ALLOW = parsePatterns(process.env.MCP_OPENCODE_GITHUB_ALLOW)
+const GITHUB_DENY = parsePatterns(process.env.MCP_OPENCODE_GITHUB_DENY)
+
+// Denied on the seat after its allows, whatever the launcher lists: no force
+// push in any spelling an allowed command could pass on.
+export const GITHUB_SEAT_DENY = [
+  "*--force *",
+  "*--force-with-lease*",
+  "*--force-if-includes*",
+]
+
+export type GitHubSeat = { provider: string; allow: string[]; deny: string[] }
+
+// The seat holds only when the launcher names a provider and some commands,
+// the instance's pinned model belongs to that provider, and the model allow
+// list cannot reach any other provider, so no task, send or fallback runs
+// another provider's model with the seat's token. Anything less is no seat.
+export const githubSeat = ({
+  provider = GITHUB_PROVIDER,
+  allow = GITHUB_ALLOW,
+  deny = GITHUB_DENY,
+  model = DEFAULT_MODEL,
+  modelAllow = ALLOW_PATTERNS,
+}: {
+  provider?: string
+  allow?: string[]
+  deny?: string[]
+  model?: string
+  modelAllow?: string[]
+} = {}): GitHubSeat | null => {
+  if (!provider || allow.length === 0) return null
+  const own = (m: string) => m.startsWith(`${provider}/`)
+  if (!own(model)) return null
+  if (modelAllow.length === 0 || !modelAllow.every(own)) return null
+  return { provider, allow, deny: [...GITHUB_SEAT_DENY, ...deny] }
+}
+
+// gh's own login, read once per seat instance; the token is never logged.
+export const readGitHubToken = (): string => {
+  const token = execFileSync(
+    "gh",
+    ["auth", "token", "--hostname", "github.com"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 },
+  ).trim()
+  if (!token) throw new Error("gh auth token printed nothing")
+  return token
+}
+
+// Last match wins: base, the seat's allows, its denies, then the sandbox
+// denies, so a seat allow never reopens a base or sandbox deny it does not name.
+const rulesetFor = (sandboxed: boolean, seat: GitHubSeat | null) => {
+  const allow = seat?.allow.map((p) => rule("shell", "allow", p)) ?? []
+  const deny = seat?.deny.map((p) => rule("shell", "deny", p)) ?? []
+  const sandbox = sandboxed ? sandboxShellDenyRules() : []
+  return {
+    ruleset: [...HEADLESS_PERMISSION_RULESET, ...allow, ...deny, ...sandbox],
+    policies: [
+      ...HEADLESS_PERMISSION_RULESET.filter((r) => r.effect === "deny"),
+      ...allow,
+      ...deny,
+      ...sandbox,
+    ],
+  }
+}
 
 // Policies run after every permission rule, agent and project config
-// included, and can only deny: each deny is repeated there so a repository's
-// own opencode config cannot allow it back.
-const denyPolicies = (ruleset: PermissionRule[]) =>
-  ruleset
-    .filter((r) => r.effect === "deny")
-    .map((r) => ({
-      action: "tool.use" as const,
-      resource: `${r.action}:${r.resource}`,
-      effect: "deny" as const,
-    }))
+// included: each deny is repeated there so a repository's own opencode config
+// cannot allow it back. Per command the last matching policy decides, so the
+// seat's allows sit between the base denies and the seat's own denies.
+const toPolicy = (r: PermissionRule) => ({
+  action: "tool.use" as const,
+  resource: `${r.action}:${r.resource}`,
+  effect: r.effect as "allow" | "deny",
+})
 
-export const instanceConfig = (sandboxed = false) => {
-  const ruleset = rulesetFor(sandboxed)
+export const instanceConfig = (
+  sandboxed = false,
+  seat: GitHubSeat | null = null,
+) => {
+  const { ruleset, policies } = rulesetFor(sandboxed, seat)
   return {
     model: DEFAULT_MODEL,
     agents: { title: { model: DEFAULT_MODEL } },
     permissions: ruleset,
-    policies: denyPolicies(ruleset),
+    policies: policies.map(toPolicy),
   }
 }
 
+// No seat: every git credential route is off. The seat: gh's token only, for
+// github.com over HTTPS (SSH remotes rewritten, SSH itself still off), and a
+// gh config dir of its own, so the real one (unreadable under srt) is never read.
+const gitCredentials = (githubToken?: string): NodeJS.ProcessEnv =>
+  githubToken
+    ? {
+        GH_TOKEN: githubToken,
+        GH_CONFIG_DIR: join(STATE_DIR, "gh-seat"),
+        GH_PROMPT_DISABLED: "1",
+        GH_NO_UPDATE_NOTIFIER: "1",
+        GIT_CONFIG_COUNT: "4",
+        GIT_CONFIG_KEY_0: "credential.helper",
+        GIT_CONFIG_VALUE_0: "",
+        GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
+        GIT_CONFIG_VALUE_1: "!gh auth git-credential",
+        GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf",
+        GIT_CONFIG_VALUE_2: "git@github.com:",
+        GIT_CONFIG_KEY_3: "url.https://github.com/.insteadOf",
+        GIT_CONFIG_VALUE_3: "ssh://git@github.com/",
+      }
+    : {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "credential.helper",
+        GIT_CONFIG_VALUE_0: "",
+      }
+
 export const hardenedInstance = (
   baseEnv: NodeJS.ProcessEnv = process.env,
-  opts: { sandboxed?: boolean; password?: string } = {},
+  opts: {
+    sandboxed?: boolean
+    password?: string
+    seat?: GitHubSeat | null
+    githubToken?: string
+  } = {},
 ): NodeJS.ProcessEnv => {
   const {
     GH_TOKEN,
@@ -623,15 +721,13 @@ export const hardenedInstance = (
     ...env,
     GIT_TERMINAL_PROMPT: "0",
     GIT_SSH_COMMAND: "false",
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: "credential.helper",
-    GIT_CONFIG_VALUE_0: "",
+    ...gitCredentials(opts.seat ? opts.githubToken : undefined),
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     ...(opts.password && { OPENCODE_PASSWORD: opts.password }),
     // Sandboxed instances extend (never replace) the base ruleset, so the
     // model pinning and guard rails stay identical and only gain denies.
     OPENCODE_CONFIG_CONTENT: JSON.stringify(
-      instanceConfig(opts.sandboxed ?? false),
+      instanceConfig(opts.sandboxed ?? false, opts.seat ?? null),
     ),
   }
 }
@@ -856,6 +952,9 @@ export type InstanceRecord = {
   // Per-instance temp dir holding the generated srt settings file.
   // Internal: used to clean up on stop/reap.
   sandboxSettingsDir?: string
+  // The GitHub seat it was started with (provider, allowed and denied
+  // commands, never the token), absent for every other instance.
+  githubSeat?: GitHubSeat
 }
 
 // Best-effort removal of a per-instance sandbox temp dir.
@@ -1083,6 +1182,19 @@ export const startInstance = async ({ directory }: { directory: string }) => {
       cmd = "srt"
     }
 
+    const seat = githubSeat()
+    let githubToken: string | undefined
+    if (seat) {
+      try {
+        githubToken = readGitHubToken()
+      } catch {
+        removeSandboxDir(sandboxSettingsDir)
+        return textResult(
+          "Error: MCP_OPENCODE_GITHUB_PROVIDER gives this instance GitHub writes, but `gh auth token` returned no token. Log in with gh, or unset MCP_OPENCODE_GITHUB_PROVIDER to start without them.",
+        )
+      }
+    }
+
     const password = newInstancePassword()
     const logPath = join(STATE_DIR, `instance-${Date.now()}.log`)
     const logFd = openSync(logPath, "a")
@@ -1093,6 +1205,8 @@ export const startInstance = async ({ directory }: { directory: string }) => {
       env: hardenedInstance(process.env, {
         sandboxed: sandbox !== null,
         password,
+        seat,
+        githubToken,
       }),
     })
     closeSync(logFd)
@@ -1121,6 +1235,7 @@ export const startInstance = async ({ directory }: { directory: string }) => {
       sessions: [],
       password,
       sandbox: sandbox ? "srt" : null,
+      ...(seat && { githubSeat: seat }),
       ...(sandboxSettingsDir && { sandboxSettingsDir }),
     })
     return jsonResult({ port, url: instanceUrl(port) })
@@ -1153,13 +1268,16 @@ export const task = async ({
 
   try {
     const client = getClient(instanceServer(instance))
-    // Sandboxed instances get the same extra shell denies as their
+    // Sandboxed and seat instances get the same extra shell rules as their
     // OPENCODE_CONFIG_CONTENT, so the session and the server agree.
     const created = await client.session.create({
       location: { directory: instance.directory },
       agent,
       model: toModelRef(chosenModel),
-      permissions: rulesetFor(instance.sandbox === "srt"),
+      permissions: rulesetFor(
+        instance.sandbox === "srt",
+        instance.githubSeat ?? null,
+      ).ruleset,
       ...(title && { title }),
     })
     const sessionId = created.id
@@ -1522,7 +1640,7 @@ server.registerTool(
 server.registerTool(
   "start_instance",
   {
-    description: `Start a private, headless opencode server for one job, rooted in \`directory\`. It listens on a free localhost port behind a generated password, runs with git credentials and GitHub tokens stripped, and pins its model to ${DEFAULT_MODEL}. Returns { port, url }. Idle instances are reaped after ${INSTANCE_TTL_MS / 60000} minutes; use stop_instance when done. Set MCP_OPENCODE_SANDBOX=srt to wrap the server in an OS sandbox (needs \`srt\` on PATH).`,
+    description: `Start a private, headless opencode server for one job, rooted in \`directory\`. It listens on a free localhost port behind a generated password, runs with git credentials and GitHub tokens stripped (unless MCP_OPENCODE_GITHUB_PROVIDER names the pinned model's provider: then only the commands in MCP_OPENCODE_GITHUB_ALLOW may push or open pull requests, with gh's token), and pins its model to ${DEFAULT_MODEL}. Returns { port, url }. Idle instances are reaped after ${INSTANCE_TTL_MS / 60000} minutes; use stop_instance when done. Set MCP_OPENCODE_SANDBOX=srt to wrap the server in an OS sandbox (needs \`srt\` on PATH).`,
     inputSchema: {
       directory: z
         .string()
