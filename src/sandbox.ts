@@ -256,6 +256,18 @@ export const tmpdirsForSandbox = (
 
 // ─── Layer 2: opencode permission extras ───
 
+// srt overwrites TMPDIR for the wrapped process and zsh builds here-doc temp
+// files from TMPPREFIX, not TMPDIR, so both are set by an `env` wrapper
+// inside the sandbox, pointing at a per-instance folder that is also the only
+// extra allowWrite entry.
+export const SANDBOX_TMP_SUBDIR = "tmp"
+
+export const sandboxTmpEnvArgs = (tmpDir: string): string[] => [
+  "env",
+  `TMPDIR=${tmpDir}`,
+  `TMPPREFIX=${tmpDir}/zsh`,
+]
+
 // Extra shell denies applied only when sandboxed, appended after the
 // base ruleset's shell allow (opencode applies the last matching rule).
 // deny, never ask: headless cannot answer and would hang. These are

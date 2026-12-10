@@ -17,6 +17,7 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
+  chmodSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -37,6 +38,8 @@ import {
   resolveGitDirs,
   resolveSandbox,
   sandboxShellDenyRules,
+  SANDBOX_TMP_SUBDIR,
+  sandboxTmpEnvArgs,
   tmpdirsForSandbox,
   type SandboxKind,
 } from "./sandbox.js"
@@ -1142,6 +1145,7 @@ export const startInstance = async ({ directory }: { directory: string }) => {
   // Declared outside try so the catch can clean up a settings dir that a
   // later failure leaves behind.
   let sandboxSettingsDir: string | undefined
+  let sandboxTmpDir = ""
   try {
     if (!existsSync(directory) || !statSync(directory).isDirectory())
       return textResult(`Error: "${directory}" is not a directory`)
@@ -1158,8 +1162,11 @@ export const startInstance = async ({ directory }: { directory: string }) => {
     if (sandbox) {
       if (!isSrtAvailable()) return textResult(`Error: ${missingSrtError()}`)
       let settingsPath = sandbox.settingsOverride ?? null
+      sandboxSettingsDir = mkdtempSync(join(STATE_DIR, "sandbox-"))
+      sandboxTmpDir = join(sandboxSettingsDir, SANDBOX_TMP_SUBDIR)
+      mkdirSync(sandboxTmpDir, { mode: 0o700 })
+      chmodSync(sandboxTmpDir, 0o700)
       if (!settingsPath) {
-        sandboxSettingsDir = mkdtempSync(join(STATE_DIR, "sandbox-"))
         let realDir = directory
         try {
           realDir = realpathSync(directory)
@@ -1167,7 +1174,7 @@ export const startInstance = async ({ directory }: { directory: string }) => {
         const settings = buildSrtSettings({
           directory: realDir,
           gitDirs: resolveGitDirs(realDir),
-          tmpdirs: tmpdirsForSandbox(),
+          tmpdirs: [...tmpdirsForSandbox(), sandboxTmpDir],
         })
         settings.filesystem.allowWrite = filterExistingPaths(
           settings.filesystem.allowWrite,
@@ -1178,7 +1185,14 @@ export const startInstance = async ({ directory }: { directory: string }) => {
       // Same opencode serve invocation as unsandboxed, wrapped in srt.
       // --settings is always explicit: without it srt would read
       // ~/.srt-settings.json, which must never decide our policy.
-      args = ["--settings", settingsPath, "--", cmd, ...args]
+      args = [
+        "--settings",
+        settingsPath,
+        "--",
+        ...sandboxTmpEnvArgs(sandboxTmpDir),
+        cmd,
+        ...args,
+      ]
       cmd = "srt"
     }
 
