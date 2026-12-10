@@ -17,10 +17,11 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
   writeSync,
 } from "fs"
-import { join } from "path"
+import { dirname, join } from "path"
 
 const stateDir = vi.hoisted(() => {
   const dir = `${process.env.TMPDIR ?? "/tmp"}/mcp-opencode-sandbox-test-${process.pid}-${Date.now()}`
@@ -67,6 +68,7 @@ import {
   resolveOpencodeDirs,
   resolveSandbox,
   sandboxShellDenyRules,
+  sandboxTmpEnvArgs,
   SRT_DENY_READ,
   SRT_NETWORK_ALLOWED_DOMAINS,
 } from "../sandbox.js"
@@ -440,8 +442,15 @@ describe("startInstance sandbox wiring", () => {
     expect(args[0]).toBe("--settings")
     expect(args[1]).toMatch(/sandbox-.*\/srt-settings\.json$/)
     // `--` stops srt reading the wrapped command's flags (`-s` is srt's --settings)
+    const tmpDir = join(
+      dirname(args[1]),
+      "tmp",
+    )
     expect(args.slice(2)).toEqual([
       "--",
+      "env",
+      `TMPDIR=${tmpDir}`,
+      `TMPPREFIX=${tmpDir}/zsh`,
       "opencode",
       "serve",
       "--port",
@@ -451,6 +460,8 @@ describe("startInstance sandbox wiring", () => {
     ])
     const settings = JSON.parse(readFileSync(args[1], "utf8"))
     expect(settings.filesystem.allowWrite).toContain(realpathSync(directory))
+    expect(settings.filesystem.allowWrite).toContain(tmpDir)
+    expect(statSync(tmpDir).mode & 0o777).toBe(0o700)
     expect(settings.network.allowLocalBinding).toBe(true)
     expect(settings.network.allowedDomains).toContain("opencode.ai")
     const config = JSON.parse(options.env.OPENCODE_CONFIG_CONTENT as string)
@@ -470,9 +481,13 @@ describe("startInstance sandbox wiring", () => {
     ])
     expect(rows[0].sandboxSettingsDir).toBeDefined()
     expect(existsSync(rows[0].sandboxSettingsDir as string)).toBe(true)
+
+    await stopInstance({ port: 53817 })
+    expect(existsSync(tmpDir)).toBe(false)
+    expect(existsSync(rows[0].sandboxSettingsDir as string)).toBe(false)
   })
 
-  it("uses the override file as is and writes no settings dir", async () => {
+  it("uses the override file as is, writing only the per-instance tmp dir", async () => {
     binWithSrt()
     const override = join(stateDir, "custom-srt.json")
     writeFileSync(override, JSON.stringify({ network: {}, filesystem: {} }))
@@ -480,18 +495,17 @@ describe("startInstance sandbox wiring", () => {
     process.env.MCP_OPENCODE_SANDBOX_SETTINGS = override
     spawnThatPrints("server listening on http://127.0.0.1:53817\n")
     const directory = mkdtempSync(join(stateDir, "proj-"))
-    const before = readdirSync(stateDir).filter((f) => f.startsWith("sandbox-"))
 
     await startInstance({ directory })
 
     const [cmd, args] = mockSpawn.mock.calls[0] as unknown as [string, string[]]
     expect(cmd).toBe("srt")
     expect(args.slice(0, 2)).toEqual(["--settings", override])
+    const dir = readRegistry()[0].sandboxSettingsDir as string
     expect(readRegistry()[0]).toMatchObject({ sandbox: "srt" })
-    expect(readRegistry()[0].sandboxSettingsDir).toBeUndefined()
-    expect(
-      readdirSync(stateDir).filter((f) => f.startsWith("sandbox-")),
-    ).toEqual(before)
+    expect(readdirSync(dir)).toEqual(["tmp"])
+    expect(args[3]).toBe("env")
+    expect(args[4]).toBe(`TMPDIR=${join(dir, "tmp")}`)
   })
 
   it("fails without spawning when srt is missing, never unsandboxed", async () => {
@@ -607,5 +621,38 @@ describe("service credentials", () => {
     )
     // The rest of opencode's dirs stay usable.
     expect(settings.filesystem.allowWrite).toContain(opencode.state)
+  })
+})
+
+describe.skipIf(!isSrtAvailable() || process.env.CI)("srt smoke", () => {
+  it("lets zsh create here-doc temp files under the per-instance tmp", () => {
+    const real = vi.importActual<typeof import("child_process")>("child_process")
+    return real.then(({ spawnSync }) => {
+      const dir = mkdtempSync(join(stateDir, "smoke-"))
+      const tmp = join(dir, "tmp")
+      mkdirSync(tmp, { mode: 0o700 })
+      const settings = join(dir, "s.json")
+      writeFileSync(
+        settings,
+        JSON.stringify(
+          buildSrtSettings({ directory: dir, tmpdirs: [tmp] }),
+        ),
+      )
+      const out = spawnSync(
+        "srt",
+        [
+          "--settings",
+          settings,
+          "--",
+          ...sandboxTmpEnvArgs(tmp),
+          "zsh",
+          "-c",
+          "cat <<EOF\nx\nEOF",
+        ],
+        { encoding: "utf8" },
+      )
+      expect(out.stderr).not.toMatch(/here document/)
+      expect(out.stdout.trim()).toBe("x")
+    })
   })
 })
