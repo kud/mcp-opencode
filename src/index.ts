@@ -33,6 +33,7 @@ import { z } from "zod"
 import {
   buildSrtSettings,
   filterExistingPaths,
+  parseUnixSockets,
   isSrtAvailable,
   missingSrtError,
   resolveGitDirs,
@@ -638,19 +639,41 @@ export const readGitHubToken = (): string => {
   return token
 }
 
+// Tool permissions (opencode wildcards on the tool name, e.g. an MCP
+// server's `bus_post` or `bus_*`) denied on every headless instance. A
+// user config may ask before such a tool runs; headless, an ask would hang,
+// so the launcher turns it into a deny here.
+const TOOL_DENY = parsePatterns(process.env.MCP_OPENCODE_TOOL_DENY)
+
+export const toolDenyRules = (patterns: string[] = TOOL_DENY) =>
+  patterns.map((p) => rule(p, "deny"))
+
 // Last match wins: base, the seat's allows, its denies, then the sandbox
-// denies, so a seat allow never reopens a base or sandbox deny it does not name.
-const rulesetFor = (sandboxed: boolean, seat: GitHubSeat | null) => {
+// and tool denies, so a seat allow never reopens a base or sandbox deny it
+// does not name.
+const rulesetFor = (
+  sandboxed: boolean,
+  seat: GitHubSeat | null,
+  toolDeny: string[] = TOOL_DENY,
+) => {
   const allow = seat?.allow.map((p) => rule("shell", "allow", p)) ?? []
   const deny = seat?.deny.map((p) => rule("shell", "deny", p)) ?? []
   const sandbox = sandboxed ? sandboxShellDenyRules() : []
+  const tools = toolDenyRules(toolDeny)
   return {
-    ruleset: [...HEADLESS_PERMISSION_RULESET, ...allow, ...deny, ...sandbox],
+    ruleset: [
+      ...HEADLESS_PERMISSION_RULESET,
+      ...allow,
+      ...deny,
+      ...sandbox,
+      ...tools,
+    ],
     policies: [
       ...HEADLESS_PERMISSION_RULESET.filter((r) => r.effect === "deny"),
       ...allow,
       ...deny,
       ...sandbox,
+      ...tools,
     ],
   }
 }
@@ -668,8 +691,9 @@ const toPolicy = (r: PermissionRule) => ({
 export const instanceConfig = (
   sandboxed = false,
   seat: GitHubSeat | null = null,
+  toolDeny: string[] = TOOL_DENY,
 ) => {
-  const { ruleset, policies } = rulesetFor(sandboxed, seat)
+  const { ruleset, policies } = rulesetFor(sandboxed, seat, toolDeny)
   return {
     model: DEFAULT_MODEL,
     agents: { title: { model: DEFAULT_MODEL } },
@@ -1175,6 +1199,9 @@ export const startInstance = async ({ directory }: { directory: string }) => {
           directory: realDir,
           gitDirs: resolveGitDirs(realDir),
           tmpdirs: [...tmpdirsForSandbox(), sandboxTmpDir],
+          unixSockets: parseUnixSockets(
+            process.env.MCP_OPENCODE_SANDBOX_UNIX_SOCKETS,
+          ),
         })
         settings.filesystem.allowWrite = filterExistingPaths(
           settings.filesystem.allowWrite,
