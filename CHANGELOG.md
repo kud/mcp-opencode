@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 
 ---
 
+## 2.3.0 — 2026-12-11
+
+### Highlights
+
+- Sandboxed instances can now reach chosen Unix sockets, such as a local message bus an MCP server of the instance connects to: list them in `MCP_OPENCODE_SANDBOX_UNIX_SOCKETS` (absolute or `~/` paths). Unset, srt still blocks every Unix socket. ([1b940c9](https://github.com/kud/mcp-opencode/commit/1b940c92be77315f78b02a13dd428aa59ca0bc6c))
+- `MCP_OPENCODE_TOOL_DENY` denies tools on every headless instance, so an MCP tool your own config sets to `ask` no longer hangs a run waiting for an answer nobody can give. ([1b940c9](https://github.com/kud/mcp-opencode/commit/1b940c92be77315f78b02a13dd428aa59ca0bc6c))
+
+---
+
 ## 2.2.1 — 2026-12-10
 
 ### Fixes
