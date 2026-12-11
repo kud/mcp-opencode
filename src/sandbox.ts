@@ -121,6 +121,7 @@ export type SrtSettings = {
     allowedDomains: string[]
     deniedDomains: string[]
     allowLocalBinding: boolean
+    allowUnixSockets?: string[]
   }
   filesystem: {
     denyRead: string[]
@@ -202,16 +203,31 @@ export const resolveGitDirs = (
   return out
 }
 
+// Unix sockets the sandbox may connect to (srt network.allowUnixSockets),
+// e.g. a local message bus an MCP server of the instance talks to. Paths
+// are absolute or start with ~/; anything else is dropped, never widened.
+export const parseUnixSockets = (
+  env: string | undefined,
+  home: string = homedir(),
+): string[] =>
+  (env ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .map((s) => (s.startsWith("~/") ? join(home, s.slice(2)) : s))
+    .filter((s, i, all) => isAbsolute(s) && all.indexOf(s) === i)
+
 export const buildSrtSettings = ({
   directory,
   gitDirs = [],
   opencode = resolveOpencodeDirs(),
   tmpdirs = [],
+  unixSockets = [],
 }: {
   directory: string
   gitDirs?: string[]
   opencode?: OpencodeDirs
   tmpdirs?: string[]
+  unixSockets?: string[]
 }): SrtSettings => {
   const allowWrite = [
     directory,
@@ -227,6 +243,8 @@ export const buildSrtSettings = ({
       allowedDomains: [...SRT_NETWORK_ALLOWED_DOMAINS],
       deniedDomains: [],
       allowLocalBinding: true,
+      // Absent unless asked for: srt then blocks every Unix socket.
+      ...(unixSockets.length > 0 && { allowUnixSockets: [...unixSockets] }),
     },
     filesystem: {
       denyRead: [...SRT_DENY_READ, ...serviceCredentialFiles(opencode)],
