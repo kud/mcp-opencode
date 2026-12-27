@@ -51,7 +51,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
-    "@opencode/client": "2.6.6",
+    "@opencode/client": "2.6.7",
     "zod": "^4.3.6"
   },
   "devDependencies": {
